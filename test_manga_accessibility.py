@@ -253,19 +253,29 @@ def test_names_and_descriptions():
 
 
 def test_reading_order_from_the_series(client, plugin):
-    """The panels are read the way the series reads in MangaVibe."""
+    """The panels are read the way the series reads: pages turn the same way for every paged series, so the
+    panels go by where it's from (a manhwa left to right, a manga from Japan right to left); a webtoon (the
+    reader's vertical mode) top to bottom."""
     p, module, fake = plugin
     book = first_book(client)
-    client.patch(f"/api/series/{book['series_id']}", json={"reader_mode": "ltr"})
+    sid = book["series_id"]
+
+    def asked_again():
+        client.post(f"/api/books/{book['id']}/actions/{PID}/again")
+        wait_ready(client, book["id"], 0)
+        return fake.asked[-1]["messages"][0]["content"]
+
+    client.put(f"/api/series/{sid}/metadata", json={"country_of_origin": "KR"})
     try:
         wait_ready(client, book["id"], 0)
         assert "LEFT TO RIGHT" in fake.asked[0]["messages"][0]["content"]
-        client.patch(f"/api/series/{book['series_id']}", json={"reader_mode": "rtl"})
-        client.post(f"/api/books/{book['id']}/actions/{PID}/again")
-        wait_ready(client, book["id"], 0)
-        assert "RIGHT TO LEFT" in fake.asked[-1]["messages"][0]["content"]
+        client.put(f"/api/series/{sid}/metadata", json={"country_of_origin": "JP"})
+        assert "RIGHT TO LEFT" in asked_again()
+        client.patch(f"/api/series/{sid}", json={"reader_mode": "vertical"})
+        assert "TOP TO BOTTOM" in asked_again()
     finally:
-        client.patch(f"/api/series/{book['series_id']}", json={"reader_mode": "default"})
+        client.patch(f"/api/series/{sid}", json={"reader_mode": "default"})
+        client.put(f"/api/series/{sid}/metadata", json={"country_of_origin": None, "unlock": ["country_of_origin"]})
 
 
 def test_an_answer_that_never_ends_fails_the_page(client, plugin):

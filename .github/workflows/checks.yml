@@ -1,0 +1,7 @@
+# MangaVibe's checks for plugins (its .github/workflows/plugin.yml): imports only the SDK, ruff with
+# MangaVibe's rules, and the tests against MangaVibe's main.
+name: Checks
+on: [pull_request, workflow_dispatch]
+jobs:
+  checks:
+    uses: ivokolarov0/manga-vibe/.github/workflows/plugin.yml@main
