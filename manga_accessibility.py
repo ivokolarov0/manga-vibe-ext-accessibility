@@ -369,7 +369,7 @@ def find_frames(im) -> list:
         lo = y1 if across else x1
         share = {k: m.crop(r).resize(size, Image.Resampling.BOX).tobytes() for k, m in marks.items()}
         kinds = ["w" if w <= NOISE * 255 else "b" if b <= NOISE * 255 else ""
-                 for w, b in zip(share["w"], share["b"])] + [""]
+                 for w, b in zip(share["w"], share["b"], strict=True)] + [""]
         out, start = [], 0
         for i in range(1, len(kinds)):
             if kinds[i] == kinds[start]:
@@ -406,7 +406,7 @@ def find_frames(im) -> list:
             inner = [(s, e) for s, e in gutters(r, across) if s > lo and e < hi and e - s >= run_w]
             if inner:
                 edges = [lo] + [v for s, e in inner for v in (s, e)] + [hi]
-                for a, b in zip(edges[::2], edges[1::2]):
+                for a, b in zip(edges[::2], edges[1::2], strict=True):  # lo, the gutters' ends, hi: pairs
                     cut((r[0], a, r[2], b) if across else (a, r[1], b, r[3]), depth + 1)
                 return
         found.append(r)
@@ -673,21 +673,23 @@ def known_characters(ctx, series) -> list:
 
 
 def reading_order(ctx, series) -> str:
-    """rtl, ltr or vertical: the series' reading direction in MangaVibe, the same the reader uses (set on
-    the series, or from its metadata: a manga from Japan is right to left, a manhwa or comic left to right;
-    else its library folder's direction). Older MangaVibe (before plugin API 5) doesn't work it out: then
-    the series' own direction, or its metadata, or manga."""
+    """rtl, ltr or vertical: the order of the panels on a page. Vertical when the reader shows the series as
+    a webtoon. Otherwise the reader's direction says how pages turn, not how the panels on one are read: since
+    MangaVibe turns every paged series forward to the right ("paged"), the panels go by the series' metadata
+    (a manga from Japan is right to left, a manhwa or comic left to right), else manga. An older MangaVibe
+    that still had rtl and ltr modes says it outright."""
     if series is None:
         return "rtl"
-    if hasattr(ctx, "reading_direction"):
+    if hasattr(ctx, "reading_direction"):  # plugin API 5
         mode = ctx.reading_direction(series)
-    elif getattr(series, "reader_mode", None):
-        mode = series.reader_mode
-    elif getattr(series, "country_of_origin", None) or getattr(series, "format", None):
-        mode = "rtl" if str(series.country_of_origin or "").upper() == "JP" else "ltr"
     else:
-        mode = "rtl"
-    return mode if mode in ORDERS else "rtl"
+        mode = getattr(series, "reader_mode", None)
+    if mode in ORDERS:  # vertical; or rtl / ltr from an older MangaVibe
+        return mode
+    country = str(getattr(series, "country_of_origin", None) or "").upper()
+    if country or getattr(series, "format", None):
+        return "rtl" if country == "JP" else "ltr"
+    return "rtl"
 
 
 def order_panels(panels, order) -> list:
