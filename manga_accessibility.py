@@ -33,8 +33,12 @@ import time
 
 import httpx
 
-from app.models import Book, Series
 from app.plugins import Action, Overlay, Plugin, SettingDef
+
+try:
+    from app.plugins.sdk import Book, Series
+except ImportError:  # MangaVibe before Plugin API 22, which had no SDK
+    from app.models import Book, Series
 
 FIELDS = getattr(Overlay, "__dataclass_fields__", {})
 HAS_NOTE = "note" in FIELDS        # plugin API 4: a quiet line in the reader's top bar
