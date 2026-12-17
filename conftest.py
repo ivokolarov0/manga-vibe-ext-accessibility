@@ -1,5 +1,6 @@
 """Run the tests against a MangaVibe checkout (default: ../manga-vibe next to this folder, or set
 MANGAVIBE_DIR). Uses MangaVibe's own test setup: a temporary data folder and a small generated library."""
+
 import os
 import sys
 from pathlib import Path

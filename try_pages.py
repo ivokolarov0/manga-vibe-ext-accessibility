@@ -12,6 +12,7 @@ chapter in the order given: each page gets the summary of the one before and the
 so far, like in MangaVibe. The description is the plugin's own code (manga_accessibility.py, next to
 this file).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -24,9 +25,11 @@ from pathlib import Path
 
 def load_plugin():
     """manga_accessibility.py without MangaVibe: the few MangaVibe names it imports are stand-ins."""
+
     class Anything:
         def __init__(self, *args, **kwargs):
             pass
+
     app, models, plugins = (types.ModuleType(n) for n in ("app", "app.models", "app.plugins"))
     models.Book = models.Series = object
     plugins.Plugin = object
@@ -41,6 +44,7 @@ def load_plugin():
 
 class Settings:
     """Stands in for the plugin's ctx: only ctx.setting() is used to talk to Ollama."""
+
     def __init__(self, values):
         self.values = values
 
@@ -55,8 +59,12 @@ def main():
     ap.add_argument("--model", default="gemma4")
     ap.add_argument("--language", default="English")
     ap.add_argument("--text-only", action="store_true", help="read only who says what, like the setting")
-    ap.add_argument("--order", default="rtl", choices=["rtl", "ltr", "vertical"],
-                    help="manga (right to left, the default), comic (left to right) or webtoon")
+    ap.add_argument(
+        "--order",
+        default="rtl",
+        choices=["rtl", "ltr", "vertical"],
+        help="manga (right to left, the default), comic (left to right) or webtoon",
+    )
     args = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
