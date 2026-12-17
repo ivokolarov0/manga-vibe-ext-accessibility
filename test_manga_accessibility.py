@@ -75,13 +75,14 @@ def plugin(client, monkeypatch):
     shutil.copy(Path(__file__).with_name("manga_accessibility.py"), dest)
     client.post("/api/plugins/reload")
     p = manager.get(PID)
+    assert p is not None
     module = sys.modules[type(p).__module__]
     fake = FakeOllama()
     monkeypatch.setattr(module, "_http", lambda timeout: httpx.Client(transport=httpx.MockTransport(fake)))
     client.put(f"/api/plugins/{PID}/settings", json={"ollama_url": "pc:11434", "detail": ""})
     forget(p)
     yield p, module, fake
-    p.run_global_action(None, "stop")
+    client.post(f"/api/plugins/{PID}/actions/stop")
     forget(p)
     dest.unlink()
     client.post("/api/plugins/reload")
@@ -434,7 +435,8 @@ def test_panels_are_found_in_the_picture():
     im.save(out, "PNG")
     picture, frames = ma.prepare(out.getvalue(), "rtl")
     assert [round(f[0], 2) for f in frames] == [0.04, 0.51, 0.04]
-    assert Image.open(io.BytesIO(picture)).getpixel((40, 40))[0] > 200  # the red number in panel 1
+    red = Image.open(io.BytesIO(picture)).convert("RGB").getpixel((40, 40))
+    assert isinstance(red, tuple) and red[0] > 200  # the red number in panel 1
     # a page without gutters (one picture over all of it): nothing found, the model finds the panels
     _, frames = ma.prepare(_png(drawn_page([(0, 0, 800, 1200)])), "rtl")
     assert frames == []
