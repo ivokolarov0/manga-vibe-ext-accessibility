@@ -21,6 +21,7 @@ Nothing is drawn over the page itself.
 The characters the model names are kept per series (plugin API 4), and every page is described with
 that list and the summary of the page before, so the same character keeps the same name.
 """
+
 import base64
 import functools
 import heapq
@@ -41,17 +42,17 @@ except ImportError:  # MangaVibe before Plugin API 22, which had no SDK
     from app.models import Book, Series
 
 FIELDS = getattr(Overlay, "__dataclass_fields__", {})
-HAS_NOTE = "note" in FIELDS        # plugin API 4: a quiet line in the reader's top bar
-HAS_SPEECH = "speech" in FIELDS    # plugin API 5: text the reader reads aloud
+HAS_NOTE = "note" in FIELDS  # plugin API 4: a quiet line in the reader's top bar
+HAS_SPEECH = "speech" in FIELDS  # plugin API 5: text the reader reads aloud
 
 VERSION = "0.6.1"
-DATA_VERSION = 1          # the format of what is saved per page
-MAX_SIDE = 1600           # pages are shrunk so their longest side is at most this, before they go to Ollama
-OFFLINE_RETRY = 15        # seconds between tries while Ollama can't be reached
-PAGE_TRIES = 2            # a page that fails this often is saved as failed (not tried forever)
-MAX_TOKENS = 3000         # longest answer: a busy page needs about 1500; a model stuck repeating itself stops here
-WAIT = 600                # seconds to wait for an answer (Ollama may be busy with another program first)
-MAX_CHARACTERS = 40       # characters kept per series
+DATA_VERSION = 1  # the format of what is saved per page
+MAX_SIDE = 1600  # pages are shrunk so their longest side is at most this, before they go to Ollama
+OFFLINE_RETRY = 15  # seconds between tries while Ollama can't be reached
+PAGE_TRIES = 2  # a page that fails this often is saved as failed (not tried forever)
+MAX_TOKENS = 3000  # longest answer: a busy page needs about 1500; a model stuck repeating itself stops here
+WAIT = 600  # seconds to wait for an answer (Ollama may be busy with another program first)
+MAX_CHARACTERS = 40  # characters kept per series
 
 # queue priorities: lower goes first
 NOW, AHEAD, CHAPTER, SERIES = 0, 1, 2, 3
@@ -64,44 +65,72 @@ class MangaAccessibility(Plugin):
     id = "manga-accessibility"
     name = "Manga Accessibility"
     version = VERSION
-    description = ("Describes each page for readers who are blind or have low vision: what every panel "
-                   "shows, who says what, and the sound effects. MangaVibe reads it aloud. Runs on your "
-                   "own computer with Ollama.")
+    description = (
+        "Describes each page for readers who are blind or have low vision: what every panel "
+        "shows, who says what, and the sound effects. MangaVibe reads it aloud. Runs on your "
+        "own computer with Ollama."
+    )
     repo = "ivokolarov0/manga-vibe-ext-accessibility"
     permissions = ["Reads page images", "Sends page images to the Ollama server you set (your computer)"]
     overlay_label = "Describe pages"
     settings_fields = [
-        SettingDef("ollama_url", "Ollama server",
-                   help="The address of the computer that runs Ollama, e.g. http://192.168.1.50:11434"),
-        SettingDef("model", "Model", default="gemma4",
-                   help="A model that can see pictures. gemma4 (8 GB graphics memory) is fast; gemma4:12b "
-                        "(12 GB) makes fewer mistakes; gemma4:26b (16 GB) makes the fewest."),
-        SettingDef("language", "Language", default="English",
-                   help="The descriptions are written in this language, and the text is translated into it"),
-        SettingDef("detail", "What is read out", default="full",
-                   options=[("full", "Everything: what each panel shows, and who says what"),
-                            ("text", "Only the text: who says what"),
-                            ("scene", "Only the pictures: what each panel shows, without the text")]),
-        SettingDef("ahead", "Pages to describe ahead", default="4",
-                   help="Pages after the one you're reading that are described in advance"),
+        SettingDef(
+            "ollama_url",
+            "Ollama server",
+            help="The address of the computer that runs Ollama, e.g. http://192.168.1.50:11434",
+        ),
+        SettingDef(
+            "model",
+            "Model",
+            default="gemma4",
+            help="A model that can see pictures. gemma4 (8 GB graphics memory) is fast; gemma4:12b "
+            "(12 GB) makes fewer mistakes; gemma4:26b (16 GB) makes the fewest.",
+        ),
+        SettingDef(
+            "language",
+            "Language",
+            default="English",
+            help="The descriptions are written in this language, and the text is translated into it",
+        ),
+        SettingDef(
+            "detail",
+            "What is read out",
+            default="full",
+            options=[
+                ("full", "Everything: what each panel shows, and who says what"),
+                ("text", "Only the text: who says what"),
+                ("scene", "Only the pictures: what each panel shows, without the text"),
+            ],
+        ),
+        SettingDef(
+            "ahead",
+            "Pages to describe ahead",
+            default="4",
+            help="Pages after the one you're reading that are described in advance",
+        ),
     ]
     global_actions = [Action("test", "Test connection"), Action("stop", "Stop the queue")]
-    actions = [Action("series", "Describe the whole series"),
-               Action("forget", "Forget this series' descriptions",
-                      confirm="Delete the saved descriptions of every book in this series?")]
-    book_actions = [Action("chapter", "Describe this chapter"),
-                    Action("again", "Describe this chapter again")]
+    actions = [
+        Action("series", "Describe the whole series"),
+        Action(
+            "forget",
+            "Forget this series' descriptions",
+            confirm="Delete the saved descriptions of every book in this series?",
+        ),
+    ]
+    book_actions = [Action("chapter", "Describe this chapter"), Action("again", "Describe this chapter again")]
+
     def __init__(self):
         self.lock = threading.Lock()
-        self.heap = []                      # (priority, order, book_id, page)
-        self.best = {}                      # (book_id, page) -> best priority queued
-        self.busy = set()                   # (book_id, page) taken by the worker, not saved yet
+        self.heap = []  # (priority, order, book_id, page)
+        self.best = {}  # (book_id, page) -> best priority queued
+        self.busy = set()  # (book_id, page) taken by the worker, not saved yet
         self.order = itertools.count()
         self.thread = None
-        self.offline = ""                   # why Ollama can't be reached, shown in the reader
-        self.last = ""                      # last thing done, for the Settings status line
-        self.tries = {}                     # (book_id, page) -> failed attempts
-        self.current = None                 # (what, since): the page Ollama is working on, for the status
+        self.offline = ""  # why Ollama can't be reached, shown in the reader
+        self.last = ""  # last thing done, for the Settings status line
+        self.tries = {}  # (book_id, page) -> failed attempts
+        self.current = None  # (what, since): the page Ollama is working on, for the status
 
     # --- what MangaVibe asks ------------------------------------------------------------------
     def page_overlay(self, ctx, book, page):
@@ -112,15 +141,17 @@ class MangaAccessibility(Plugin):
         if data is None:
             self.enqueue(ctx, book.id, [page], NOW)
         ahead = _int(ctx.setting("ahead"), 4)
-        self.enqueue(ctx, book.id, [p for p in range(page + 1, min(page + 1 + ahead, book.page_count))
-                                    if p not in saved], AHEAD)
+        self.enqueue(
+            ctx, book.id, [p for p in range(page + 1, min(page + 1 + ahead, book.page_count)) if p not in saved], AHEAD
+        )
         if data is None:
             return Overlay(pending=True, message=self.offline or "Describing the page…")
         if data.get("error"):
-            return overlay(message=f"Couldn't describe this page: {data['error']}",
-                           speech=f"Page {page + 1}. This page couldn't be described.")
-        return overlay(note=data.get("summary", ""),
-                       speech=speech_for(data, page, ctx.setting("detail")))
+            return overlay(
+                message=f"Couldn't describe this page: {data['error']}",
+                speech=f"Page {page + 1}. This page couldn't be described.",
+            )
+        return overlay(note=data.get("summary", ""), speech=speech_for(data, page, ctx.setting("detail")))
 
     def book_badges(self, ctx, books):
         done = ctx.page_data_counts(books)
@@ -145,9 +176,14 @@ class MangaAccessibility(Plugin):
         return f"Describing {len(todo)} pages" if todo else "This chapter is already described"
 
     def run_action(self, ctx, key, series):
-        books = (ctx.db.query(Book).filter(Book.series_id == series.id, Book.hidden.is_(False),
-                                           Book.missing_since.is_(None), Book.error.is_(None))
-                 .order_by(Book.sort_index).all())
+        books = (
+            ctx.db.query(Book)
+            .filter(
+                Book.series_id == series.id, Book.hidden.is_(False), Book.missing_since.is_(None), Book.error.is_(None)
+            )
+            .order_by(Book.sort_index)
+            .all()
+        )
         if key == "forget":
             for b in books:
                 ctx.clear_page_data(b)
@@ -283,8 +319,14 @@ class MangaAccessibility(Plugin):
         before = ctx.get_page_data(book, page - 1) if page > 0 else None
         order = reading_order(ctx, series)
         picture, frames = prepare(ctx.read_page(book, page), order)
-        prompt = describe_prompt(ctx.setting("language") or "English", series_info(series), characters,
-                                 (before or {}).get("summary", ""), order, len(frames))
+        prompt = describe_prompt(
+            ctx.setting("language") or "English",
+            series_info(series),
+            characters,
+            (before or {}).get("summary", ""),
+            order,
+            len(frames),
+        )
         data = clean(ask(ctx, prompt, picture, temperature=0.6 if again else 0.2, numbered=bool(frames)))
         data["panels"] = panels_for(data["panels"], frames, order)
         data.update(v=DATA_VERSION, model=str(ctx.setting("model") or "gemma4"), order=order)
@@ -309,6 +351,7 @@ def overlay(**kw):
 
 
 # --- helpers ------------------------------------------------------------------------------------------
+
 
 def _int(value, default):
     try:
@@ -343,22 +386,25 @@ def _http(timeout):
 # describes those. A page whose panels can't be found this way (slanted gutters, art across the whole
 # page) is described by the model alone.
 
-WHITE, BLACK = 215, 60    # a gutter's pixels are lighter than WHITE, or darker than BLACK
-NOISE = 0.015             # how much else a gutter line may have on it (dust, a bubble across it)
-GUTTER = 0.003            # a white gutter is at least this wide (part of the page's longest side)
-BLACK_GUTTER = 0.008      # a black gutter at least this wide: a thinner black line is a frame's border
-MIN_PANEL = 0.015         # a piece smaller than this part of the page is no panel
-MAX_FRAMES = 12           # more than this on a page: the gutters were misread
+WHITE, BLACK = 215, 60  # a gutter's pixels are lighter than WHITE, or darker than BLACK
+NOISE = 0.015  # how much else a gutter line may have on it (dust, a bubble across it)
+GUTTER = 0.003  # a white gutter is at least this wide (part of the page's longest side)
+BLACK_GUTTER = 0.008  # a black gutter at least this wide: a thinner black line is a frame's border
+MIN_PANEL = 0.015  # a piece smaller than this part of the page is no panel
+MAX_FRAMES = 12  # more than this on a page: the gutters were misread
 
 
 def find_frames(im) -> list:
     """The panels of a page (a PIL image) as (x, y, w, h) fractions, in no particular order: the page cut
     along its gutters, and each part cut again, until no gutter is left in it."""
     from PIL import Image
+
     g = im.convert("L")
     W, H = g.size
-    marks = {"w": g.point(lambda v: 255 if v < WHITE else 0),   # what isn't white
-             "b": g.point(lambda v: 255 if v > BLACK else 0)}   # what isn't black
+    marks = {
+        "w": g.point(lambda v: 255 if v < WHITE else 0),  # what isn't white
+        "b": g.point(lambda v: 255 if v > BLACK else 0),
+    }  # what isn't black
     run_w = max(2, round(GUTTER * max(W, H)))
     run_b = max(3, round(BLACK_GUTTER * max(W, H)))
 
@@ -368,8 +414,10 @@ def find_frames(im) -> list:
         size = (1, y2 - y1) if across else (x2 - x1, 1)
         lo = y1 if across else x1
         share = {k: m.crop(r).resize(size, Image.Resampling.BOX).tobytes() for k, m in marks.items()}
-        kinds = ["w" if w <= NOISE * 255 else "b" if b <= NOISE * 255 else ""
-                 for w, b in zip(share["w"], share["b"], strict=True)] + [""]
+        kinds = [
+            "w" if w <= NOISE * 255 else "b" if b <= NOISE * 255 else ""
+            for w, b in zip(share["w"], share["b"], strict=True)
+        ] + [""]
         out, start = [], 0
         for i in range(1, len(kinds)):
             if kinds[i] == kinds[start]:
@@ -412,14 +460,17 @@ def find_frames(im) -> list:
         found.append(r)
 
     cut((0, 0, W, H))
-    return [(round(x1 / W, 4), round(y1 / H, 4), round((x2 - x1) / W, 4), round((y2 - y1) / H, 4))
-            for x1, y1, x2, y2 in found]
+    return [
+        (round(x1 / W, 4), round(y1 / H, 4), round((x2 - x1) / W, 4), round((y2 - y1) / H, 4))
+        for x1, y1, x2, y2 in found
+    ]
 
 
 def prepare(image: bytes, order="rtl", max_side=MAX_SIDE):
     """(the JPEG the model gets, the panels' places in reading order). When the panels were found, they
     are outlined and numbered on the JPEG; else the list is empty and the JPEG is the page as it is."""
     from PIL import Image
+
     with Image.open(io.BytesIO(image)) as im:
         im = im.convert("RGB")
     scale = min(1.0, max_side / max(im.size))
@@ -439,6 +490,7 @@ def prepare(image: bytes, order="rtl", max_side=MAX_SIDE):
 def numbered(im, frames):
     """The page with each panel outlined in red and its number in a red square in its top left corner."""
     from PIL import ImageDraw, ImageFont
+
     im = im.copy()
     d = ImageDraw.Draw(im)
     W, H = im.size
@@ -482,30 +534,48 @@ BOX = {"type": "array", "items": {"type": "integer"}}
 SCHEMA = {
     "type": "object",
     "properties": {
-        "panels": {"type": "array", "items": {"type": "object", "properties": {
-            "box": BOX,
-            "scene": {"type": "string"},
-            "people_shown": {"type": "boolean"},
-            "lines": {"type": "array", "items": {"type": "object", "properties": {
-                "original": {"type": "string"},
-                "kind": {"type": "string", "enum": list(KINDS)},
-                "place": {"type": "string", "enum": list(PLACES)},
-                "speaker": {"type": "string"},
-                "text": {"type": "string"}},
-                "required": ["original", "kind", "place", "speaker", "text"]}}},
-            "required": ["box", "scene", "people_shown", "lines"]}},
+        "panels": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "box": BOX,
+                    "scene": {"type": "string"},
+                    "people_shown": {"type": "boolean"},
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "original": {"type": "string"},
+                                "kind": {"type": "string", "enum": list(KINDS)},
+                                "place": {"type": "string", "enum": list(PLACES)},
+                                "speaker": {"type": "string"},
+                                "text": {"type": "string"},
+                            },
+                            "required": ["original", "kind", "place", "speaker", "text"],
+                        },
+                    },
+                },
+                "required": ["box", "scene", "people_shown", "lines"],
+            },
+        },
         "summary": {"type": "string"},
-        "characters": {"type": "array", "items": {"type": "object", "properties": {
-            "name": {"type": "string"}, "look": {"type": "string"}},
-            "required": ["name", "look"]}},
+        "characters": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "look": {"type": "string"}},
+                "required": ["name", "look"],
+            },
+        },
     },
     "required": ["panels", "summary", "characters"],
 }
 
 NUMBERED = json.loads(json.dumps(SCHEMA))  # a page whose panels were found: their number, not their place
 _panel = NUMBERED["properties"]["panels"]["items"]
-_panel["properties"] = {"panel": {"type": "integer"},
-                        **{k: v for k, v in _panel["properties"].items() if k != "box"}}
+_panel["properties"] = {"panel": {"type": "integer"}, **{k: v for k, v in _panel["properties"].items() if k != "box"}}
 _panel["required"] = ["panel"] + [k for k in _panel["required"] if k != "box"]
 
 _NO_THINK = set()  # Ollama servers that refused "think" (older versions): asked once, then left out
@@ -554,14 +624,14 @@ def _error_text(r):
 
 ORDERS = {
     "rtl": "This is a manga: it reads RIGHT TO LEFT, also when its text is in English. Go through the "
-           "panels row by row from the top. In each row, start with the panel on the RIGHT and end with the one "
-           "on the left; a tall panel on the right comes before the panels beside it on the left. Inside a "
-           "panel, read the bubbles from right to left, top to bottom.",
+    "panels row by row from the top. In each row, start with the panel on the RIGHT and end with the one "
+    "on the left; a tall panel on the right comes before the panels beside it on the left. Inside a "
+    "panel, read the bubbles from right to left, top to bottom.",
     "ltr": "This is a comic that reads LEFT TO RIGHT. Go through the panels row by row from the top. In each "
-           "row, start with the panel on the LEFT and end with the one on the right. Inside a panel, read the "
-           "bubbles from left to right, top to bottom.",
+    "row, start with the panel on the LEFT and end with the one on the right. Inside a panel, read the "
+    "bubbles from left to right, top to bottom.",
     "vertical": "This is a vertical comic (webtoon): it reads TOP TO BOTTOM. Go through the panels from the "
-                "top of the page to the bottom, and the bubbles from top to bottom.",
+    "top of the page to the bottom, and the bubbles from top to bottom.",
 }
 
 
@@ -620,11 +690,11 @@ def describe_prompt(language, info, characters, before, order="rtl", frames=0) -
         "who it is from.",
         "  - place: where the bubble or text is in the panel: right, left, top, bottom or middle.",
         "  - speaker: who says or thinks it, ONLY when that character is drawn in this same panel (the "
-        "bubble points to them): their name if you know it, otherwise a short description (\"the boy on "
+        'bubble points to them): their name if you know it, otherwise a short description ("the boy on '
         "the left\"). Never guess the speaker from another panel: when the one speaking isn't drawn in "
         "this panel, leave it empty. Empty for narration, signs, sounds and free text.",
         f"  - text: the text in {language}, translated if it's in another language. For a sound, write "
-        f"the sound and what it means, e.g. \"BOOM (an explosion)\".",
+        f'the sound and what it means, e.g. "BOOM (an explosion)".',
         "",
         "summary: one sentence on what happens on this page.",
         "characters: the characters on this page whose name you know, each with a short description of "
@@ -654,15 +724,22 @@ def series_info(series) -> str:
 
 
 # words that make a "name" a description: "person on the left", "the tall boy", "unknown"
-NOT_A_NAME = re.compile(r"\b(left|right|top|bottom|middle|person|people|man|woman|boy|girl|guy|kid|child|"
-                        r"someone|somebody|unknown|narrator|character|figure|creature|voice|everyone|crowd|"
-                        r"speaker|other|another)\b", re.I)
+NOT_A_NAME = re.compile(
+    r"\b(left|right|top|bottom|middle|person|people|man|woman|boy|girl|guy|kid|child|"
+    r"someone|somebody|unknown|narrator|character|figure|creature|voice|everyone|crowd|"
+    r"speaker|other|another)\b",
+    re.I,
+)
 
 
 def is_name(name) -> bool:
     name = str(name or "").strip()
-    return bool(name) and len(name) <= 40 and not NOT_A_NAME.search(name) \
+    return (
+        bool(name)
+        and len(name) <= 40
+        and not NOT_A_NAME.search(name)
         and not name.casefold().startswith(("the ", "a ", "an "))
+    )
 
 
 def known_characters(ctx, series) -> list:
@@ -729,8 +806,8 @@ def order_panels(panels, order) -> list:
     return [p for row in rows for p in sorted(row["panels"], key=functools.cmp_to_key(before))]
 
 
-INSIDE = 0.6       # a "panel" with at least this much of its area inside a bigger one is part of it
-SMALL = 0.04       # a "panel" smaller than this part of the page, on its own, is text or a face, not a panel
+INSIDE = 0.6  # a "panel" with at least this much of its area inside a bigger one is part of it
+SMALL = 0.04  # a "panel" smaller than this part of the page, on its own, is text or a face, not a panel
 
 
 def fix_panels(panels) -> list:
@@ -739,6 +816,7 @@ def fix_panels(panels) -> list:
     mostly inside a real one, or is tiny, or has no picture of its own (only text). Its text goes to
     the panel it belongs to (inside, or else the nearest), and what it shows is added to that panel's
     scene. The panels must already be in reading order; panels without a place are left as they are."""
+
     def area(b):
         return b[2] * b[3]
 
@@ -765,8 +843,10 @@ def fix_panels(panels) -> list:
             if inside(p["box"], home["box"]) >= INSIDE and area(home["box"]) > area(p["box"]):
                 merge = (p, home)
             elif area(p["box"]) < SMALL or not p.get("scene"):
-                merge = (p, min(others, key=lambda q: (gap(p["box"], q["box"]), -inside(p["box"], q["box"]),
-                                                       -area(q["box"]))))
+                merge = (
+                    p,
+                    min(others, key=lambda q: (gap(p["box"], q["box"]), -inside(p["box"], q["box"]), -area(q["box"]))),
+                )
             if merge:
                 break
         if not merge:
@@ -805,6 +885,7 @@ def remember_characters(ctx, series, known, seen):
 
 
 # --- what is saved, and what the reader gets ---------------------------------------------------------------
+
 
 def _box(value):
     """[x1, y1, x2, y2] on the 0-1000 scale -> (x, y, w, h) fractions, or None if it isn't a usable box.
@@ -848,16 +929,26 @@ def clean(answer) -> dict:
                 continue
             kind = line.get("kind") if line.get("kind") in KINDS else "speech"
             speaker = _text(line.get("speaker"), 80) if kind in SAYS and not nobody else ""
-            lines.append({"kind": kind, "speaker": speaker, "text": text, "original": _text(line.get("original")),
-                          "place": line.get("place") if line.get("place") in PLACES else ""})
+            lines.append(
+                {
+                    "kind": kind,
+                    "speaker": speaker,
+                    "text": text,
+                    "original": _text(line.get("original")),
+                    "place": line.get("place") if line.get("place") in PLACES else "",
+                }
+            )
         scene = _text(p.get("scene"))
         if scene or lines:
             panel = {"box": _box(p.get("box")), "scene": scene, "lines": lines}
             if isinstance(p.get("panel"), int) and not isinstance(p.get("panel"), bool):
                 panel["n"] = p["panel"]  # the number of a panel found in the picture (see panels_for)
             panels.append(panel)
-    return {"panels": panels, "summary": _text(answer.get("summary"), 300),
-            "characters": answer.get("characters") or []}
+    return {
+        "panels": panels,
+        "summary": _text(answer.get("summary"), 300),
+        "characters": answer.get("characters") or [],
+    }
 
 
 SAYS = {"speech": "says", "thought": "thinks"}
@@ -877,8 +968,8 @@ def speech_for(data, page, detail="full") -> str:
     """
     out = [f"Page {page + 1}."]
     panels = data.get("panels") or []
-    scenes = detail != "text"   # what each panel shows
-    texts = detail != "scene"   # who says what, signs and sounds
+    scenes = detail != "text"  # what each panel shows
+    texts = detail != "scene"  # who says what, signs and sounds
     last = None  # who spoke the line just before: the same speaker again isn't named again
     for n, p in enumerate(panels, 1):
         if scenes:
@@ -920,8 +1011,9 @@ def _say_line(line) -> str:
         place = line.get("place")
         where = " in the middle" if place == "middle" else f" on the {place}" if place else ""
         return f"{bubble}{where}: {_sentence(text)}"
-    label = {"narration": "Narration", "sign": "Written", "sound": "Sound",
-             "free": "Text without a bubble"}.get(kind, "Text")
+    label = {"narration": "Narration", "sign": "Written", "sound": "Sound", "free": "Text without a bubble"}.get(
+        kind, "Text"
+    )
     return f"{label}: {_sentence(text)}"
 
 

@@ -1,4 +1,5 @@
 """Tests with a fake Ollama. Run: python -m pytest (with MangaVibe's requirements installed)."""
+
 import json
 import shutil
 import sys
@@ -16,17 +17,37 @@ PLUGINS_DIR = TMP / "data" / "plugins"
 # what a model answers for a page: two panels, right to left
 ANSWER = {
     "panels": [
-        {"box": [500, 0, 1000, 500], "scene": "Haruka and a boy stand in the rain",
-         "lines": [{"original": "ねえ、聞いてる？", "kind": "speech", "speaker": "Haruka",
-                    "text": "Hey, are you listening?", "box": [700, 50, 900, 300]},
-                   {"original": "ザーッ", "kind": "sound", "speaker": "the rain",
-                    "text": "ZAAA (heavy rain)", "box": [0, 0, 0, 0]}]},
-        {"box": [0, 0, 500, 500], "scene": "The boy looks away.",
-         "lines": [{"original": "…", "kind": "thought", "speaker": "the boy", "text": "Not again", "box": None}]},
+        {
+            "box": [500, 0, 1000, 500],
+            "scene": "Haruka and a boy stand in the rain",
+            "lines": [
+                {
+                    "original": "ねえ、聞いてる？",
+                    "kind": "speech",
+                    "speaker": "Haruka",
+                    "text": "Hey, are you listening?",
+                    "box": [700, 50, 900, 300],
+                },
+                {
+                    "original": "ザーッ",
+                    "kind": "sound",
+                    "speaker": "the rain",
+                    "text": "ZAAA (heavy rain)",
+                    "box": [0, 0, 0, 0],
+                },
+            ],
+        },
+        {
+            "box": [0, 0, 500, 500],
+            "scene": "The boy looks away.",
+            "lines": [{"original": "…", "kind": "thought", "speaker": "the boy", "text": "Not again", "box": None}],
+        },
     ],
     "summary": "Haruka talks to a boy in the rain.",
-    "characters": [{"name": "Haruka", "look": "girl with short black hair"},
-                   {"name": "the boy", "look": "boy in a cap"}],
+    "characters": [
+        {"name": "Haruka", "look": "girl with short black hair"},
+        {"name": "the boy", "look": "boy in a cap"},
+    ],
 }
 
 
@@ -49,6 +70,7 @@ class FakeOllama:
 @pytest.fixture()
 def plugin(client, monkeypatch):
     from app.plugins import manager
+
     dest = PLUGINS_DIR / "manga_accessibility.py"
     shutil.copy(Path(__file__).with_name("manga_accessibility.py"), dest)
     client.post("/api/plugins/reload")
@@ -70,6 +92,7 @@ def forget(p):
     from app.db import SessionLocal
     from app.models import Series
     from app.plugins import Context
+
     with SessionLocal() as db:
         ctx = Context(p, db)
         ctx.clear_page_data()
@@ -82,6 +105,7 @@ def first_book(client, folder="Series B"):
     """By folder name (other tests change titles), like MangaVibe's own overlay tests."""
     from app.db import SessionLocal
     from app.models import Series
+
     with SessionLocal() as db:
         sid = db.query(Series.id).filter_by(folder_name=folder).scalar()
     return client.get(f"/api/series/{sid}/books").json()[0]
@@ -110,7 +134,8 @@ def test_describes_a_page(client, plugin):
             "Haruka says: Hey, are you listening?\n"
             "Sound: ZAAA (heavy rain).\n"
             "Panel 2. The boy looks away.\n"
-            "The boy thinks: Not again.")
+            "The boy thinks: Not again."
+        )
     if module.HAS_NOTE:
         assert layer["note"] == "Haruka talks to a boy in the rain."
     # the page went to Ollama as a JPEG, with the language in the question
@@ -131,6 +156,7 @@ def test_characters_are_kept_per_series(client, plugin):
     wait_ready(client, book["id"], 1)
     from app.db import SessionLocal
     from app.plugins import Context
+
     with SessionLocal() as db:
         chars = Context(p, db).get_series_data(book["series_id"], "characters")
     assert chars == [{"name": "Haruka", "look": "girl with short black hair"}]  # "the boy" is not a name
@@ -146,8 +172,9 @@ def test_text_only(client, plugin):
     book = first_book(client)
     layer = wait_ready(client, book["id"], 0)
     if module.HAS_SPEECH:
-        assert layer["speech"] == ("Page 1.\nHaruka says: Hey, are you listening?\nSound: ZAAA (heavy rain).\n"
-                                   "The boy thinks: Not again.")
+        assert layer["speech"] == (
+            "Page 1.\nHaruka says: Hey, are you listening?\nSound: ZAAA (heavy rain).\nThe boy thinks: Not again."
+        )
 
 
 def test_badges_and_book_actions(client, plugin):
@@ -197,13 +224,15 @@ def test_test_connection(client, plugin):
 def test_clean_and_speech_from_odd_answers():
     """The model's numbers and words, cleaned up without MangaVibe."""
     import importlib
+
     module = importlib.import_module("manga_accessibility")
     assert module._box([100, 200, 300, 400]) == [0.1, 0.2, 0.2, 0.2]
-    assert module._box([0.1, 0.2, 0.3, 0.4]) == [0.1, 0.2, 0.2, 0.2]      # fractions
-    assert module._box([300, 400, 100, 200]) == [0.1, 0.2, 0.2, 0.2]      # corners swapped
+    assert module._box([0.1, 0.2, 0.3, 0.4]) == [0.1, 0.2, 0.2, 0.2]  # fractions
+    assert module._box([300, 400, 100, 200]) == [0.1, 0.2, 0.2, 0.2]  # corners swapped
     assert module._box([0, 0, 0, 0]) is None and module._box("x") is None and module._box([1, 2]) is None
-    data = module.clean({"panels": [{"scene": "", "lines": [{"text": " Hi ", "kind": "shout", "speaker": ""}]}],
-                         "summary": "s"})
+    data = module.clean(
+        {"panels": [{"scene": "", "lines": [{"text": " Hi ", "kind": "shout", "speaker": ""}]}], "summary": "s"}
+    )
     assert data["panels"][0]["lines"][0]["kind"] == "speech"
     assert module.speech_for(data, 4) == "Page 5.\nSpeech bubble: Hi."
     assert module.speech_for({"panels": []}, 0) == "Page 1.\nNothing to describe on this page."
@@ -212,12 +241,17 @@ def test_clean_and_speech_from_odd_answers():
 
 def test_panels_in_reading_order():
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
     p = lambda name, x, y, w, h: {"name": name, "box": [x, y, w, h]}  # noqa: E731
     # a row of two, then a tall panel on the right beside two small ones on the left
-    page = [p("top-left", 0, 0, 0.5, 0.3), p("top-right", 0.5, 0, 0.5, 0.3),
-            p("low-left-1", 0, 0.32, 0.5, 0.3), p("low-left-2", 0.01, 0.65, 0.48, 0.3),
-            p("tall-right", 0.5, 0.32, 0.5, 0.65)]
+    page = [
+        p("top-left", 0, 0, 0.5, 0.3),
+        p("top-right", 0.5, 0, 0.5, 0.3),
+        p("low-left-1", 0, 0.32, 0.5, 0.3),
+        p("low-left-2", 0.01, 0.65, 0.48, 0.3),
+        p("tall-right", 0.5, 0.32, 0.5, 0.65),
+    ]
     names = lambda panels: [x["name"] for x in panels]  # noqa: E731
     assert names(ma.order_panels(page, "rtl")) == ["top-right", "top-left", "tall-right", "low-left-1", "low-left-2"]
     assert names(ma.order_panels(page, "ltr")) == ["top-left", "top-right", "low-left-1", "low-left-2", "tall-right"]
@@ -228,13 +262,27 @@ def test_panels_in_reading_order():
 
 def test_the_same_speaker_is_named_once():
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
     line = lambda who, text, kind="speech": {"kind": kind, "speaker": who, "text": text}  # noqa: E731
-    data = {"panels": [{"scene": "Haruka waves.", "lines": [line("Haruka", "Hi"), line("Haruka", "Wait"),
-                                                            line("Taro", "What?"), line("Haruka", "Nothing")]},
-                       {"scene": "Haruka runs.", "lines": [line("Haruka", "Bye"), line("Haruka", "Hm", "thought")]}]}
-    assert ma.speech_for(data, 0) == ("Page 1.\nPanel 1. Haruka waves.\nHaruka says: Hi.\nWait.\nTaro says: What?\n"
-                                      "Haruka says: Nothing.\nPanel 2. Haruka runs.\nHaruka says: Bye.\nHaruka thinks: Hm.")
+    data = {
+        "panels": [
+            {
+                "scene": "Haruka waves.",
+                "lines": [
+                    line("Haruka", "Hi"),
+                    line("Haruka", "Wait"),
+                    line("Taro", "What?"),
+                    line("Haruka", "Nothing"),
+                ],
+            },
+            {"scene": "Haruka runs.", "lines": [line("Haruka", "Bye"), line("Haruka", "Hm", "thought")]},
+        ]
+    }
+    assert ma.speech_for(data, 0) == (
+        "Page 1.\nPanel 1. Haruka waves.\nHaruka says: Hi.\nWait.\nTaro says: What?\n"
+        "Haruka says: Nothing.\nPanel 2. Haruka runs.\nHaruka says: Bye.\nHaruka thinks: Hm."
+    )
     # only the text: no description in between, so the next panel goes on without the name
     assert ma.speech_for(data, 0, "text").split("\n")[4:6] == ["Haruka says: Nothing.", "Bye."]
     # only the pictures: what each panel shows, no text
@@ -247,6 +295,7 @@ def test_the_same_speaker_is_named_once():
 
 def test_names_and_descriptions():
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
     assert all(ma.is_name(n) for n in ("Haruka", "Bam-chan", "Okarun", "Mr. Turbo Granny"))
     assert not any(ma.is_name(n) for n in ("person on the left", "the boy", "Tall man", "unknown", "", "x" * 41))
@@ -282,9 +331,11 @@ def test_an_answer_that_never_ends_fails_the_page(client, plugin):
     p, module, fake = plugin
 
     def looping(request):  # a model repeating itself until the length limit: the JSON never closes
-        fake(request)      # (records what was asked)
-        return httpx.Response(200, json={"message": {"content": '{"panels": [{"scene": "a a a a'},
-                                         "done_reason": "length"})
+        fake(request)  # (records what was asked)
+        return httpx.Response(
+            200, json={"message": {"content": '{"panels": [{"scene": "a a a a'}, "done_reason": "length"}
+        )
+
     module._http = lambda timeout: httpx.Client(transport=httpx.MockTransport(looping))
     book = first_book(client)
     layer = wait_ready(client, book["id"], 0)
@@ -299,6 +350,7 @@ def test_a_timeout_fails_the_page_instead_of_waiting_forever(client, plugin):
 
     def slow(request):
         raise httpx.ReadTimeout("no answer", request=request)
+
     module._http = lambda timeout: httpx.Client(transport=httpx.MockTransport(slow))
     book = first_book(client)
     layer = wait_ready(client, book["id"], 0)
@@ -308,11 +360,24 @@ def test_a_timeout_fails_the_page_instead_of_waiting_forever(client, plugin):
 
 def test_signs_and_sounds_next_to_each_other_are_one_line():
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
     sign = lambda t: {"kind": "sign", "speaker": "", "text": t}  # noqa: E731
-    data = {"panels": [{"scene": "", "lines": [sign("Oden"), sign("Beef."), sign("oden"), sign("Udon"),
-                                               {"kind": "sound", "speaker": "", "text": "BAM"},
-                                               {"kind": "sound", "speaker": "", "text": "BAM"}]}]}
+    data = {
+        "panels": [
+            {
+                "scene": "",
+                "lines": [
+                    sign("Oden"),
+                    sign("Beef."),
+                    sign("oden"),
+                    sign("Udon"),
+                    {"kind": "sound", "speaker": "", "text": "BAM"},
+                    {"kind": "sound", "speaker": "", "text": "BAM"},
+                ],
+            }
+        ]
+    }
     assert ma.speech_for(data, 0, "text") == "Page 1.\nWritten: Oden, Beef, Udon.\nSound: BAM."
 
 
@@ -320,6 +385,7 @@ def test_text_in_a_corner_is_part_of_its_panel():
     """A small model gives text without a bubble (or a small face) as a panel of its own: it goes back
     into the panel it is drawn in."""
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
     line = lambda text: {"kind": "speech", "speaker": "", "text": text, "original": ""}  # noqa: E731
     top = {"box": [0.0, 0.0, 1.0, 0.5], "scene": "A girl smiles.", "lines": [line("Alive!")]}
@@ -339,6 +405,7 @@ def test_text_in_a_corner_is_part_of_its_panel():
 def drawn_page(panels, size=(800, 1200)):
     """A white page with a framed, busy picture (a dark grid on grey tone) at each (x1, y1, x2, y2)."""
     from PIL import Image, ImageDraw
+
     im = Image.new("RGB", size, "white")
     d = ImageDraw.Draw(im)
     for x1, y1, x2, y2 in panels:
@@ -354,6 +421,7 @@ def test_panels_are_found_in_the_picture():
     import importlib
     import io
     from PIL import Image, ImageDraw
+
     ma = importlib.import_module("manga_accessibility")
     # a wide panel on top, two side by side below; a white bubble across the gutter between those two
     im = drawn_page([(30, 30, 770, 500), (30, 530, 390, 1170), (410, 530, 770, 1170)])
@@ -374,6 +442,7 @@ def test_panels_are_found_in_the_picture():
 
 def _png(im):
     import io
+
     out = io.BytesIO()
     im.save(out, "PNG")
     return out.getvalue()
@@ -381,13 +450,16 @@ def _png(im):
 
 def test_descriptions_go_to_the_panels_found():
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
     frames = [[0.5, 0, 0.5, 0.5], [0, 0, 0.5, 0.5], [0, 0.5, 1, 0.5]]
     line = lambda text: {"kind": "speech", "speaker": "", "text": text, "original": ""}  # noqa: E731
-    answer = [{"n": 1, "scene": "A girl.", "lines": [line("Hi")], "box": None},
-              {"n": 1, "scene": "A small face in the corner.", "lines": [line("Hey")], "box": None},  # split off
-              {"n": 3, "scene": "A street.", "lines": [], "box": None},                               # 2 is empty
-              {"n": 99, "scene": "", "lines": [line("Bye")], "box": None}]                            # no such
+    answer = [
+        {"n": 1, "scene": "A girl.", "lines": [line("Hi")], "box": None},
+        {"n": 1, "scene": "A small face in the corner.", "lines": [line("Hey")], "box": None},  # split off
+        {"n": 3, "scene": "A street.", "lines": [], "box": None},  # 2 is empty
+        {"n": 99, "scene": "", "lines": [line("Bye")], "box": None},
+    ]  # no such
     out = ma.panels_for(answer, frames)
     assert [p["scene"] for p in out] == ["A girl. A small face in the corner.", "A street."]
     assert [[x["text"] for x in p["lines"]] for p in out] == [["Hi", "Hey"], ["Bye"]]
@@ -402,20 +474,37 @@ def test_nobody_is_named_in_a_panel_without_people():
     """A panel with only bubbles: the model would guess the speaker from the panel below. Where the
     bubble is, instead."""
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
-    data = ma.clean({"panels": [
-        {"scene": "An empty street.", "people_shown": False,
-         "lines": [{"kind": "speech", "speaker": "Haruka", "place": "right", "text": "Wait"},
-                   {"kind": "thought", "speaker": "Taro", "place": "middle", "text": "Hm"},
-                   {"kind": "sound", "speaker": "", "place": "left", "text": "BANG"}]},
-        {"scene": "Haruka and Taro.", "people_shown": True,
-         "lines": [{"kind": "speech", "speaker": "Haruka", "place": "left", "text": "Here"},
-                   {"kind": "speech", "speaker": "", "place": "nowhere", "text": "Who?"}]}],
-        "summary": ""})
+    data = ma.clean(
+        {
+            "panels": [
+                {
+                    "scene": "An empty street.",
+                    "people_shown": False,
+                    "lines": [
+                        {"kind": "speech", "speaker": "Haruka", "place": "right", "text": "Wait"},
+                        {"kind": "thought", "speaker": "Taro", "place": "middle", "text": "Hm"},
+                        {"kind": "sound", "speaker": "", "place": "left", "text": "BANG"},
+                    ],
+                },
+                {
+                    "scene": "Haruka and Taro.",
+                    "people_shown": True,
+                    "lines": [
+                        {"kind": "speech", "speaker": "Haruka", "place": "left", "text": "Here"},
+                        {"kind": "speech", "speaker": "", "place": "nowhere", "text": "Who?"},
+                    ],
+                },
+            ],
+            "summary": "",
+        }
+    )
     assert ma.speech_for(data, 0) == (
         "Page 1.\nPanel 1. An empty street.\nSpeech bubble on the right: Wait.\n"
         "Thought bubble in the middle: Hm.\nSound: BANG.\n"
-        "Panel 2. Haruka and Taro.\nHaruka says: Here.\nSpeech bubble: Who?")
+        "Panel 2. Haruka and Taro.\nHaruka says: Here.\nSpeech bubble: Who?"
+    )
     # the model is asked for both
     panel = ma.SCHEMA["properties"]["panels"]["items"]
     assert "people_shown" in panel["required"] and "place" in panel["properties"]["lines"]["items"]["required"]
@@ -425,13 +514,28 @@ def test_nobody_is_named_in_a_panel_without_people():
 def test_text_without_a_bubble_is_nobody_speaking():
     """Text loose on the art (murmurs, inner thoughts, voices around): read as such, never with a speaker."""
     import importlib
+
     ma = importlib.import_module("manga_accessibility")
-    data = ma.clean({"panels": [
-        {"scene": "Haruka walks home.", "people_shown": True,
-         "lines": [{"kind": "free", "speaker": "Haruka", "place": "bottom", "text": "So tired"},
-                   {"kind": "speech", "speaker": "Haruka", "place": "top", "text": "I'm home"}]}],
-        "summary": ""})
-    assert ma.speech_for(data, 0) == ("Page 1.\nHaruka walks home.\nText without a bubble: So tired.\n"
-                                      "Haruka says: I'm home.")
-    assert "free" in ma.SCHEMA["properties"]["panels"]["items"]["properties"]["lines"]["items"]["properties"]["kind"]["enum"]
+    data = ma.clean(
+        {
+            "panels": [
+                {
+                    "scene": "Haruka walks home.",
+                    "people_shown": True,
+                    "lines": [
+                        {"kind": "free", "speaker": "Haruka", "place": "bottom", "text": "So tired"},
+                        {"kind": "speech", "speaker": "Haruka", "place": "top", "text": "I'm home"},
+                    ],
+                }
+            ],
+            "summary": "",
+        }
+    )
+    assert ma.speech_for(data, 0) == (
+        "Page 1.\nHaruka walks home.\nText without a bubble: So tired.\nHaruka says: I'm home."
+    )
+    assert (
+        "free"
+        in ma.SCHEMA["properties"]["panels"]["items"]["properties"]["lines"]["items"]["properties"]["kind"]["enum"]
+    )
     assert "Only text with no outline at all is free" in ma.describe_prompt("English", "", [], "")
