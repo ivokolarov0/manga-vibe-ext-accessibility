@@ -8,8 +8,8 @@ How it works: while you read with "Describe pages" switched on, the reader asks 
 that isn't described yet goes to the front of the queue, with the next few pages behind it. One thread
 sends the pages to Ollama, which answers, for each panel in reading order: what it shows, and every
 piece of text with who says it (sound effects explained). The panels are found in the picture first
-(from the gutters between them) and numbered on it, so the model describes the real panels. The answer is saved per page in MangaVibe's
-database, so each page is described only once.
+(from the gutters between them) and numbered on it, so the model describes the real panels. The answer is
+saved per page in MangaVibe's database, so each page is described only once.
 
 What the reader gets:
   - `speech`: the page as plain text in reading order. MangaVibe reads it aloud ("Read aloud" in the
@@ -299,7 +299,7 @@ class MangaAccessibility(Plugin):
                 self.went_offline(ctx, e)
                 self.release(key, again=True)
                 continue
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - only this page fails; failed() logs it and tries it again later
                 self.failed(ctx, book, page, key, e)
                 continue
             finally:
@@ -471,14 +471,14 @@ def prepare(image: bytes, order="rtl", max_side=MAX_SIDE):
     are outlined and numbered on the JPEG; else the list is empty and the JPEG is the page as it is."""
     from PIL import Image
 
-    with Image.open(io.BytesIO(image)) as im:
-        im = im.convert("RGB")
+    with Image.open(io.BytesIO(image)) as src:
+        im = src.convert("RGB")
     scale = min(1.0, max_side / max(im.size))
     if scale < 1:
         im = im.resize((round(im.width * scale), round(im.height * scale)), Image.Resampling.LANCZOS)
     try:
         frames = [p["box"] for p in order_panels([{"box": list(b)} for b in find_frames(im)], order)]
-    except Exception:  # a page this can't read is still described, by the model alone
+    except Exception:  # noqa: BLE001 - a page this can't read is still described, by the model alone
         frames = []
     if not 2 <= len(frames) <= MAX_FRAMES:
         frames = []
@@ -611,7 +611,7 @@ def ask(ctx, prompt: str, picture: bytes, temperature=0.2, numbered=False) -> di
     except ValueError:
         m = re.search(r"\{.*\}", text, re.S)  # a model that wrapped the JSON in other text
         if not m:
-            raise RuntimeError("The model's answer wasn't JSON")
+            raise RuntimeError("The model's answer wasn't JSON") from None
         return json.loads(m.group(0))
 
 

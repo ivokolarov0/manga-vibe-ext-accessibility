@@ -243,7 +243,7 @@ def test_panels_in_reading_order():
     import importlib
 
     ma = importlib.import_module("manga_accessibility")
-    p = lambda name, x, y, w, h: {"name": name, "box": [x, y, w, h]}  # noqa: E731
+    p = lambda name, x, y, w, h: {"name": name, "box": [x, y, w, h]}
     # a row of two, then a tall panel on the right beside two small ones on the left
     page = [
         p("top-left", 0, 0, 0.5, 0.3),
@@ -252,7 +252,7 @@ def test_panels_in_reading_order():
         p("low-left-2", 0.01, 0.65, 0.48, 0.3),
         p("tall-right", 0.5, 0.32, 0.5, 0.65),
     ]
-    names = lambda panels: [x["name"] for x in panels]  # noqa: E731
+    names = lambda panels: [x["name"] for x in panels]
     assert names(ma.order_panels(page, "rtl")) == ["top-right", "top-left", "tall-right", "low-left-1", "low-left-2"]
     assert names(ma.order_panels(page, "ltr")) == ["top-left", "top-right", "low-left-1", "low-left-2", "tall-right"]
     assert names(ma.order_panels(page, "vertical"))[:2] == ["top-left", "top-right"]
@@ -264,7 +264,7 @@ def test_the_same_speaker_is_named_once():
     import importlib
 
     ma = importlib.import_module("manga_accessibility")
-    line = lambda who, text, kind="speech": {"kind": kind, "speaker": who, "text": text}  # noqa: E731
+    line = lambda who, text, kind="speech": {"kind": kind, "speaker": who, "text": text}
     data = {
         "panels": [
             {
@@ -362,7 +362,7 @@ def test_signs_and_sounds_next_to_each_other_are_one_line():
     import importlib
 
     ma = importlib.import_module("manga_accessibility")
-    sign = lambda t: {"kind": "sign", "speaker": "", "text": t}  # noqa: E731
+    sign = lambda t: {"kind": "sign", "speaker": "", "text": t}
     data = {
         "panels": [
             {
@@ -387,7 +387,7 @@ def test_text_in_a_corner_is_part_of_its_panel():
     import importlib
 
     ma = importlib.import_module("manga_accessibility")
-    line = lambda text: {"kind": "speech", "speaker": "", "text": text, "original": ""}  # noqa: E731
+    line = lambda text: {"kind": "speech", "speaker": "", "text": text, "original": ""}
     top = {"box": [0.0, 0.0, 1.0, 0.5], "scene": "A girl smiles.", "lines": [line("Alive!")]}
     corner = {"box": [0.8, 0.35, 0.15, 0.12], "scene": "A small worried face.", "lines": [line("Did we win?")]}
     bottom = {"box": [0.0, 0.5, 1.0, 0.5], "scene": "Two friends sit.", "lines": [line("We did.")]}
@@ -453,7 +453,7 @@ def test_descriptions_go_to_the_panels_found():
 
     ma = importlib.import_module("manga_accessibility")
     frames = [[0.5, 0, 0.5, 0.5], [0, 0, 0.5, 0.5], [0, 0.5, 1, 0.5]]
-    line = lambda text: {"kind": "speech", "speaker": "", "text": text, "original": ""}  # noqa: E731
+    line = lambda text: {"kind": "speech", "speaker": "", "text": text, "original": ""}
     answer = [
         {"n": 1, "scene": "A girl.", "lines": [line("Hi")], "box": None},
         {"n": 1, "scene": "A small face in the corner.", "lines": [line("Hey")], "box": None},  # split off
