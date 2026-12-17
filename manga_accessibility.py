@@ -31,10 +31,14 @@ import json
 import re
 import threading
 import time
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from app.plugins import Action, Overlay, Plugin, SettingDef
+from app.plugins import Action, Context, Overlay, Plugin, SettingDef
+
+if TYPE_CHECKING:  # Pillow is imported where a page is read; its name is only quoted in annotations
+    from PIL import Image
 
 try:
     from app.plugins.sdk import Book, Series
@@ -56,6 +60,9 @@ MAX_CHARACTERS = 40  # characters kept per series
 
 # queue priorities: lower goes first
 NOW, AHEAD, CHAPTER, SERIES = 0, 1, 2, 3
+
+Key = tuple[int, int]  # (book_id, page)
+Rect = tuple[int, int, int, int]  # (x1, y1, x2, y2) in pixels
 
 KINDS = ("speech", "thought", "narration", "sign", "sound", "free")  # free: text without a bubble
 PLACES = ("right", "left", "top", "bottom", "middle")  # where a bubble is in its panel
@@ -120,20 +127,20 @@ class MangaAccessibility(Plugin):
     ]
     book_actions = [Action("chapter", "Describe this chapter"), Action("again", "Describe this chapter again")]
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.heap = []  # (priority, order, book_id, page)
-        self.best = {}  # (book_id, page) -> best priority queued
-        self.busy = set()  # (book_id, page) taken by the worker, not saved yet
+        self.heap: list[tuple[int, int, int, int]] = []  # (priority, order, book_id, page)
+        self.best: dict[Key, int] = {}  # (book_id, page) -> best priority queued
+        self.busy: set[Key] = set()  # (book_id, page) taken by the worker, not saved yet
         self.order = itertools.count()
-        self.thread = None
+        self.thread: threading.Thread | None = None
         self.offline = ""  # why Ollama can't be reached, shown in the reader
         self.last = ""  # last thing done, for the Settings status line
-        self.tries = {}  # (book_id, page) -> failed attempts
-        self.current = None  # (what, since): the page Ollama is working on, for the status
+        self.tries: dict[Key, int] = {}  # (book_id, page) -> failed attempts
+        self.current: tuple[str, float] | None = None  # (what, since): the page Ollama is working on, for the status
 
     # --- what MangaVibe asks ------------------------------------------------------------------
-    def page_overlay(self, ctx, book, page):
+    def page_overlay(self, ctx: Context, book: Book, page: int, /) -> Overlay:
         if not ctx.setting("ollama_url"):
             return Overlay(message="Manga Accessibility: set the Ollama server in Settings → Plugins")
         saved = ctx.page_data(book)
@@ -153,9 +160,9 @@ class MangaAccessibility(Plugin):
             )
         return overlay(note=data.get("summary", ""), speech=speech_for(data, page, ctx.setting("detail")))
 
-    def book_badges(self, ctx, books):
+    def book_badges(self, ctx: Context, books: list[Book], /) -> dict[int, str]:
         done = ctx.page_data_counts(books)
-        out = {}
+        out: dict[int, str] = {}
         for b in books:
             n = done.get(b.id, 0)
             if not b.page_count:
@@ -166,7 +173,7 @@ class MangaAccessibility(Plugin):
                 out[b.id] = f"Described {n}/{b.page_count}"
         return out
 
-    def run_book_action(self, ctx, key, book):
+    def run_book_action(self, ctx: Context, key: str, book: Book, /) -> str:
         if key == "again":
             ctx.clear_page_data(book)
             ctx.db.commit()  # before queueing: the worker must not see the old pages and skip them
@@ -175,7 +182,7 @@ class MangaAccessibility(Plugin):
         self.enqueue(ctx, book.id, todo, CHAPTER)
         return f"Describing {len(todo)} pages" if todo else "This chapter is already described"
 
-    def run_action(self, ctx, key, series):
+    def run_action(self, ctx: Context, key: str, series: Series, /) -> str:
         books = (
             ctx.db.query(Book)
             .filter(
@@ -200,7 +207,7 @@ class MangaAccessibility(Plugin):
                 count += len(todo)
         return f"Describing {count} pages" if count else "The whole series is already described"
 
-    def run_global_action(self, ctx, key):
+    def run_global_action(self, ctx: Context, key: str, /) -> str:
         if key == "stop":
             with self.lock:
                 n = len(self.best)
@@ -209,7 +216,7 @@ class MangaAccessibility(Plugin):
             return f"Removed {n} pages from the queue"
         return test_connection(ctx)
 
-    def status(self, ctx):
+    def status(self, ctx: Context, /) -> str:
         with self.lock:
             waiting = len(self.best)
         parts = [f"Queue: {waiting} pages" if waiting else "Queue empty"]
@@ -225,7 +232,7 @@ class MangaAccessibility(Plugin):
         return " · ".join(parts)
 
     # --- the queue ------------------------------------------------------------------------------
-    def enqueue(self, ctx, book_id, pages, priority):
+    def enqueue(self, ctx: Context, book_id: int, pages: list[int], priority: int) -> None:
         if not pages:
             return
         with self.lock:
@@ -244,7 +251,7 @@ class MangaAccessibility(Plugin):
                 self.busy.clear()
                 self.thread = ctx.run_in_thread(self.worker)
 
-    def take(self):
+    def take(self) -> Key | None:
         """The next page to work on, or None."""
         with self.lock:
             while self.heap:
@@ -257,14 +264,14 @@ class MangaAccessibility(Plugin):
                 return key
         return None
 
-    def release(self, key, again=False):
+    def release(self, key: Key, again: bool = False) -> None:
         with self.lock:
             self.busy.discard(key)
             if again and key not in self.best:  # put it back in front (Ollama was away)
                 self.best[key] = NOW
                 heapq.heappush(self.heap, (NOW, -next(self.order), *key))
 
-    def failed(self, ctx, book, page, key, error):
+    def failed(self, ctx: Context, book: Book, page: int, key: Key, error: Exception) -> None:
         """A page went wrong. Try it again later, or save it as failed after PAGE_TRIES."""
         self.tries[key] = self.tries.get(key, 0) + 1
         ctx.log.warning("Page %s of %s failed: %s", page + 1, book.file_name, error)
@@ -277,7 +284,7 @@ class MangaAccessibility(Plugin):
             self.release(key, again=True)
 
     # --- the worker: page -> description (Ollama) ---------------------------------------------------
-    def worker(self, ctx):
+    def worker(self, ctx: Context) -> None:
         while not ctx.should_stop():
             key = self.take()
             if key is None:
@@ -311,7 +318,7 @@ class MangaAccessibility(Plugin):
             self.release(key)
             self.last = f"last: page {page + 1} of {book.file_name}"
 
-    def describe(self, ctx, book, page, again=False):
+    def describe(self, ctx: Context, book: Book, page: int, again: bool = False) -> dict:
         """One page. `again`: it failed before, so the model is asked a little less strictly (a model
         stuck repeating itself usually gets out of it)."""
         series = ctx.db.get(Series, book.series_id)
@@ -333,7 +340,7 @@ class MangaAccessibility(Plugin):
         remember_characters(ctx, series, characters, data.pop("characters", []))
         return data
 
-    def went_offline(self, ctx, error):
+    def went_offline(self, ctx: Context, error: Exception) -> None:
         msg = f"Can't reach Ollama ({_url(ctx.setting('ollama_url'))})"
         if self.offline != msg:
             ctx.log.warning("%s: %s", msg, error)
@@ -341,7 +348,7 @@ class MangaAccessibility(Plugin):
         _sleep(ctx, OFFLINE_RETRY)
 
 
-def overlay(**kw):
+def overlay(**kw: Any) -> Overlay:
     """An Overlay with only what this MangaVibe knows: `note` needs plugin API 4, `speech` API 5."""
     if not HAS_NOTE:
         kw.pop("note", None)
@@ -353,20 +360,20 @@ def overlay(**kw):
 # --- helpers ------------------------------------------------------------------------------------------
 
 
-def _int(value, default):
+def _int(value: object, default: int) -> int:
     try:
         return max(0, int(str(value).strip()))
     except (TypeError, ValueError):
         return default
 
 
-def _sleep(ctx, seconds):
+def _sleep(ctx: Context, seconds: float) -> None:
     end = time.monotonic() + seconds
     while time.monotonic() < end and not ctx.should_stop():
         time.sleep(0.5)
 
 
-def _url(value):
+def _url(value: object) -> str:
     """http://pc:11434 from what the owner typed: adds http://, drops a trailing / and an OpenAI-style /v1."""
     value = str(value or "").strip().rstrip("/")
     if value and not re.match(r"^https?://", value):
@@ -374,7 +381,7 @@ def _url(value):
     return re.sub(r"/v1$", "", value)
 
 
-def _http(timeout):
+def _http(timeout: httpx.Timeout | float) -> httpx.Client:
     """The HTTP client for Ollama (tests put a fake Ollama here)."""
     return httpx.Client(timeout=timeout)
 
@@ -394,7 +401,7 @@ MIN_PANEL = 0.015  # a piece smaller than this part of the page is no panel
 MAX_FRAMES = 12  # more than this on a page: the gutters were misread
 
 
-def find_frames(im) -> list:
+def find_frames(im: "Image.Image") -> list[tuple[float, float, float, float]]:
     """The panels of a page (a PIL image) as (x, y, w, h) fractions, in no particular order: the page cut
     along its gutters, and each part cut again, until no gutter is left in it."""
     from PIL import Image
@@ -402,13 +409,13 @@ def find_frames(im) -> list:
     g = im.convert("L")
     W, H = g.size
     marks = {
-        "w": g.point(lambda v: 255 if v < WHITE else 0),  # what isn't white
-        "b": g.point(lambda v: 255 if v > BLACK else 0),
+        "w": g.point([255 if v < WHITE else 0 for v in range(256)]),  # what isn't white
+        "b": g.point([255 if v > BLACK else 0 for v in range(256)]),
     }  # what isn't black
     run_w = max(2, round(GUTTER * max(W, H)))
     run_b = max(3, round(BLACK_GUTTER * max(W, H)))
 
-    def gutters(r, across):
+    def gutters(r: Rect, across: bool) -> list[tuple[int, int]]:
         """[(start, end)] of the gutters across r: horizontal ones (`across`), else vertical."""
         x1, y1, x2, y2 = r
         size = (1, y2 - y1) if across else (x2 - x1, 1)
@@ -430,7 +437,7 @@ def find_frames(im) -> list:
             start = i
         return out
 
-    def trim(r):
+    def trim(r: Rect) -> Rect | None:
         """r without the gutters (or the page's margin) at its edges, or None if nothing is left."""
         for across in (True, False):
             lo, hi = (r[1], r[3]) if across else (r[0], r[2])
@@ -443,10 +450,10 @@ def find_frames(im) -> list:
             r = (r[0], a, r[2], b) if across else (a, r[1], b, r[3])
         return r
 
-    found = []
+    found: list[Rect] = []
 
-    def cut(r, depth=0):
-        r = trim(r)
+    def cut(whole: Rect, depth: int = 0) -> None:
+        r = trim(whole)
         if r is None or (r[2] - r[0]) * (r[3] - r[1]) < MIN_PANEL * W * H:
             return
         for across in (True, False) if depth < 10 else ():
@@ -466,7 +473,7 @@ def find_frames(im) -> list:
     ]
 
 
-def prepare(image: bytes, order="rtl", max_side=MAX_SIDE):
+def prepare(image: bytes, order: str = "rtl", max_side: int = MAX_SIDE) -> tuple[bytes, list]:
     """(the JPEG the model gets, the panels' places in reading order). When the panels were found, they
     are outlined and numbered on the JPEG; else the list is empty and the JPEG is the page as it is."""
     from PIL import Image
@@ -487,7 +494,7 @@ def prepare(image: bytes, order="rtl", max_side=MAX_SIDE):
     return out.getvalue(), frames
 
 
-def numbered(im, frames):
+def numbered(im: "Image.Image", frames: list) -> "Image.Image":
     """The page with each panel outlined in red and its number in a red square in its top left corner."""
     from PIL import ImageDraw, ImageFont
 
@@ -509,7 +516,7 @@ def numbered(im, frames):
     return im
 
 
-def panels_for(panels, frames, order="rtl") -> list:
+def panels_for(panels: list[dict], frames: list, order: str = "rtl") -> list:
     """The model's panels, in reading order. With the panels found in the picture (`frames`), each
     description goes to the panel whose number it gives (else to the next one in turn), and two
     descriptions of the same panel become one."""
@@ -578,10 +585,10 @@ _panel = NUMBERED["properties"]["panels"]["items"]
 _panel["properties"] = {"panel": {"type": "integer"}, **{k: v for k, v in _panel["properties"].items() if k != "box"}}
 _panel["required"] = ["panel"] + [k for k in _panel["required"] if k != "box"]
 
-_NO_THINK = set()  # Ollama servers that refused "think" (older versions): asked once, then left out
+_NO_THINK: set[str] = set()  # Ollama servers that refused "think" (older versions): asked once, then left out
 
 
-def ask(ctx, prompt: str, picture: bytes, temperature=0.2, numbered=False) -> dict:
+def ask(ctx: Context, prompt: str, picture: bytes, temperature: float = 0.2, numbered: bool = False) -> dict:
     """One page to Ollama's own API, with the answer held to SCHEMA (NUMBERED for a page whose panels
     were found). Returns the parsed answer."""
     base = _url(ctx.setting("ollama_url"))
@@ -615,7 +622,7 @@ def ask(ctx, prompt: str, picture: bytes, temperature=0.2, numbered=False) -> di
         return json.loads(m.group(0))
 
 
-def _error_text(r):
+def _error_text(r: httpx.Response) -> str:
     try:
         return str(r.json().get("error") or r.text)[:200]
     except ValueError:
@@ -635,7 +642,9 @@ ORDERS = {
 }
 
 
-def describe_prompt(language, info, characters, before, order="rtl", frames=0) -> str:
+def describe_prompt(
+    language: str, info: str, characters: list[dict], before: str, order: str = "rtl", frames: int = 0
+) -> str:
     """The question for one page. `frames`: how many panels were found and numbered on the picture
     (0: none, the model finds them itself)."""
     known = "\n".join(f"- {c['name']}: {c['look']}" for c in characters) or "(none yet)"
@@ -712,10 +721,11 @@ def describe_prompt(language, info, characters, before, order="rtl", frames=0) -
     return "\n".join(parts)
 
 
-def series_info(series) -> str:
+def series_info(series: Series | None) -> str:
     if series is None:
         return ""
-    lines = [f"Title: {series.title}"] if getattr(series, "title", None) else []
+    title = getattr(series, "title", None)
+    lines = [f"Title: {title}"] if title else []
     desc = re.sub(r"<[^>]+>", " ", str(getattr(series, "description", "") or ""))
     desc = re.sub(r"\s+", " ", desc).strip()
     if desc:
@@ -732,7 +742,7 @@ NOT_A_NAME = re.compile(
 )
 
 
-def is_name(name) -> bool:
+def is_name(name: object) -> bool:
     name = str(name or "").strip()
     return (
         bool(name)
@@ -742,14 +752,14 @@ def is_name(name) -> bool:
     )
 
 
-def known_characters(ctx, series) -> list:
+def known_characters(ctx: Context, series: Series | None) -> list:
     if series is None or not hasattr(ctx, "get_series_data"):
         return []
     found = ctx.get_series_data(series, "characters")
     return [c for c in found if isinstance(c, dict) and is_name(c.get("name"))] if isinstance(found, list) else []
 
 
-def reading_order(ctx, series) -> str:
+def reading_order(ctx: Context, series: Series | None) -> str:
     """rtl, ltr or vertical: the order of the panels on a page. Vertical when the reader shows the series as
     a webtoon. Otherwise the reader's direction says how pages turn, not how the panels on one are read: since
     MangaVibe turns every paged series forward to the right ("paged"), the panels go by the series' metadata
@@ -769,7 +779,7 @@ def reading_order(ctx, series) -> str:
     return "rtl"
 
 
-def order_panels(panels, order) -> list:
+def order_panels(panels: list[dict], order: str) -> list:
     """Panels in reading order, by where they are on the page: the model is told the order, but a small
     one doesn't always keep to it. Rows from the top; in a row right to left (manga) or left to right.
     Panels that are above each other in the same column (e.g. beside a tall panel) go top to bottom.
@@ -777,14 +787,14 @@ def order_panels(panels, order) -> list:
     if len(panels) < 2 or any(not p.get("box") for p in panels):
         return panels
 
-    def overlap(a1, a2, b1, b2):
+    def overlap(a1: float, a2: float, b1: float, b2: float) -> float:
         return max(0.0, min(a2, b2) - max(a1, b1))
 
     if order == "vertical":
         return sorted(panels, key=lambda p: p["box"][1] + p["box"][3] / 2)
 
     # rows: panels whose heights overlap by at least half of the shorter one
-    rows = []
+    rows: list[dict] = []
     for p in sorted(panels, key=lambda p: p["box"][1] + p["box"][3] / 2):
         x, y, w, h = p["box"]
         row = rows[-1] if rows else None
@@ -796,7 +806,7 @@ def order_panels(panels, order) -> list:
 
     sign = -1 if order == "rtl" else 1
 
-    def before(a, b):
+    def before(a: dict, b: dict) -> int:
         ax, ay, aw, ah = a["box"]
         bx, by, bw, bh = b["box"]
         if overlap(ax, ax + aw, bx, bx + bw) >= 0.5 * min(aw, bw):  # one column: top first
@@ -810,23 +820,23 @@ INSIDE = 0.6  # a "panel" with at least this much of its area inside a bigger on
 SMALL = 0.04  # a "panel" smaller than this part of the page, on its own, is text or a face, not a panel
 
 
-def fix_panels(panels) -> list:
+def fix_panels(panels: list[dict]) -> list:
     """Puts back together what a small model split off a panel: text without a bubble in a corner, a
     sound effect, or a small face beside a bubble, given as a panel of its own. Such a "panel" lies
     mostly inside a real one, or is tiny, or has no picture of its own (only text). Its text goes to
     the panel it belongs to (inside, or else the nearest), and what it shows is added to that panel's
     scene. The panels must already be in reading order; panels without a place are left as they are."""
 
-    def area(b):
+    def area(b: list[float]) -> float:
         return b[2] * b[3]
 
-    def inside(a, b):
+    def inside(a: list[float], b: list[float]) -> float:
         """How much of a lies inside b, 0 to 1."""
         w = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
         h = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
         return w * h / area(a) if area(a) else 0.0
 
-    def gap(a, b):
+    def gap(a: list[float], b: list[float]) -> float:
         dx = max(0.0, max(a[0], b[0]) - min(a[0] + a[2], b[0] + b[2]))
         dy = max(0.0, max(a[1], b[1]) - min(a[1] + a[3], b[1] + b[3]))
         return dx * dx + dy * dy
@@ -860,7 +870,7 @@ def fix_panels(panels) -> list:
     return panels
 
 
-def remember_characters(ctx, series, known, seen):
+def remember_characters(ctx: Context, series: Series | None, known: list[dict], seen: object) -> None:
     """Add the characters the model named on this page to the series' list (newest last, at most
     MAX_CHARACTERS), so later pages use the same names."""
     if series is None or not hasattr(ctx, "set_series_data"):
@@ -887,7 +897,7 @@ def remember_characters(ctx, series, known, seen):
 # --- what is saved, and what the reader gets ---------------------------------------------------------------
 
 
-def _box(value):
+def _box(value: object) -> list[float] | None:
     """[x1, y1, x2, y2] on the 0-1000 scale -> (x, y, w, h) fractions, or None if it isn't a usable box.
     A model that answered in fractions (0-1) is understood too."""
     if not isinstance(value, (list, tuple)) or len(value) != 4:
@@ -904,11 +914,11 @@ def _box(value):
     return [round(x1, 4), round(y1, 4), round(x2 - x1, 4), round(y2 - y1, 4)]
 
 
-def _text(value, limit=600):
+def _text(value: object, limit: int = 600) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
 
-def clean(answer) -> dict:
+def clean(answer: object) -> dict:
     """The model's answer, kept to what we use: {"panels": [{"box", "scene", "lines": [{"kind",
     "speaker", "place", "text", "original"}]}], "summary", "characters"}. A panel's box is (x, y, w, h)
     fractions, used only to put the panels in reading order. In a panel with nobody drawn in it, nobody
@@ -954,7 +964,7 @@ def clean(answer) -> dict:
 SAYS = {"speech": "says", "thought": "thinks"}
 
 
-def speech_for(data, page, detail="full") -> str:
+def speech_for(data: dict, page: int, detail: str | None = "full") -> str:
     """The page as text to listen to, in reading order. `detail`: "full" (each panel, then its text),
     "text" (only the text: for a reader who sees the pictures but can't read the text) or "scene"
     (only what each panel shows: for a reader who reads the text but can't make out the pictures).
@@ -985,10 +995,10 @@ def speech_for(data, page, detail="full") -> str:
     return "\n".join(x for x in out if x)
 
 
-def _joined(lines) -> list:
+def _joined(lines: list[dict]) -> list[dict]:
     """Signs and sounds next to each other as one line, each text once: "Written: Oden, Beef, Udon."
     rather than a list of every label on a food stall."""
-    out = []
+    out: list[dict] = []
     for line in lines:
         kind = line.get("kind")
         prev = out[-1] if out else None
@@ -1002,8 +1012,8 @@ def _joined(lines) -> list:
     return out
 
 
-def _say_line(line) -> str:
-    text, kind, who = line.get("text", ""), line.get("kind"), line.get("speaker", "")
+def _say_line(line: dict) -> str:
+    text, kind, who = line.get("text", ""), line.get("kind") or "", line.get("speaker", "")
     if kind in SAYS and who:
         return f"{who[:1].upper() + who[1:]} {SAYS[kind]}: {_sentence(text)}"
     if kind in SAYS:  # who says it isn't drawn here: where the bubble is, not a guess
@@ -1017,13 +1027,13 @@ def _say_line(line) -> str:
     return f"{label}: {_sentence(text)}"
 
 
-def _sentence(text) -> str:
+def _sentence(text: object) -> str:
     """Ends with a full stop (or ! ?), so a speech engine pauses between lines."""
     text = str(text or "").strip()
     return text if not text or text[-1] in ".!?…。！？\"'”’" else text + "."
 
 
-def test_connection(ctx) -> str:
+def test_connection(ctx: Context) -> str:
     base = _url(ctx.setting("ollama_url"))
     if not base:
         return "Set the Ollama server first"
