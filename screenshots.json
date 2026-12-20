@@ -1,0 +1,17 @@
+{
+  "plugin": "manga-accessibility",
+  "theme": "dark",
+  "shots": [
+    {"image": "shots/reader-menu.png",
+     "caption": "In the reader: Manga Accessibility in the reading options",
+     "page": "#/read/{book:Starlight Courier:1}",
+     "steps": [{"wait_for": "#r-menu"}, {"click": "#r-menu", "force": true}, {"wait": 500}],
+     "highlight": [".d-more[data-plugin=\"manga-accessibility\"]"]},
+    {"image": "shots/reader-panel.png",
+     "caption": "Describe pages shows what each panel holds and who says what, and Read aloud speaks it",
+     "page": "#/read/{book:Starlight Courier:1}",
+     "steps": [{"wait_for": "#r-menu"}, {"click": "#r-menu", "force": true}, {"wait": 500},
+               {"click": ".d-more[data-plugin=\"manga-accessibility\"]"}, {"wait": 500}],
+     "highlight": ["[data-panel-of=\"plugin:manga-accessibility\"]"]}
+  ]
+}
