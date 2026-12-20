@@ -49,7 +49,7 @@ FIELDS = getattr(Overlay, "__dataclass_fields__", {})
 HAS_NOTE = "note" in FIELDS  # plugin API 4: a quiet line in the reader's top bar
 HAS_SPEECH = "speech" in FIELDS  # plugin API 5: text the reader reads aloud
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 DATA_VERSION = 1  # the format of what is saved per page
 MAX_SIDE = 1600  # pages are shrunk so their longest side is at most this, before they go to Ollama
 OFFLINE_RETRY = 15  # seconds between tries while Ollama can't be reached
